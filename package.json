@@ -47,5 +47,11 @@
     "eslint": "^10.13.0",
     "tailwindcss": "^4.1.14",
     "tsx": "^4.21.0"
+  },
+  "allowScripts": {
+    "@google/genai": true,
+    "core-js": true,
+    "esbuild": true,
+    "protobufjs": true
   }
 }
