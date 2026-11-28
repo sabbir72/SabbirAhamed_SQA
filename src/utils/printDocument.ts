@@ -597,7 +597,10 @@ export async function triggerVectorPrint(options: {
             <title>${documentTitle}</title>
             ${styleSheets}
             <style>
-              @page { size: A4 portrait; margin: ${pageMarginCss}; }
+              @page {
+                size: A4 portrait;
+                margin: 0 !important;
+              }
               html, body {
                 background-color: #ffffff !important;
                 background: #ffffff !important;
@@ -611,6 +614,10 @@ export async function triggerVectorPrint(options: {
               }
               .print-a4-sheet {
                 width: 100% !important;
+                max-width: 210mm !important;
+                margin: 0 auto !important;
+                padding: ${pageMarginCss} !important;
+                box-sizing: border-box !important;
                 break-inside: avoid !important;
                 page-break-inside: avoid !important;
               }
