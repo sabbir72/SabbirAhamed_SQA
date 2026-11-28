@@ -1,0 +1,177 @@
+{
+  "entities": {
+    "PortfolioMeta": {
+      "title": "PortfolioMeta",
+      "description": "Root portfolio metadata, profile, skills, references, career roadmap, categories, theme, visiting card config, and deletion tombstones.",
+      "type": "object",
+      "properties": {
+        "profile": { "type": "object", "description": "Candidate profile details" },
+        "skills": { "type": "array", "description": "Skill categories list" },
+        "references": { "type": "array", "description": "Professional references list" },
+        "careerRoadmap": { "type": "array", "description": "Career roadmap milestones" },
+        "blogCategories": { "type": "array", "description": "Allowed blog categories" },
+        "deletedProjectIds": { "type": "array", "description": "Deleted project tombstones" },
+        "deletedExperienceIds": { "type": "array", "description": "Deleted experience tombstones" },
+        "deletedBlogIds": { "type": "array", "description": "Deleted blog tombstones" },
+        "deletedReferenceIds": { "type": "array", "description": "Deleted reference tombstones" },
+        "deletedRoadmapIds": { "type": "array", "description": "Deleted roadmap tombstones" },
+        "themeId": { "type": "string", "maxLength": 64 },
+        "vcardConfig": { "type": "object", "description": "Visiting card layout and fields" },
+        "vcardPrivacy": { "type": "object", "description": "Visiting card field visibility settings" },
+        "vcardTeam": { "type": "array", "description": "Team member visiting cards" },
+        "lastModified": { "type": "string", "maxLength": 64 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["profile", "themeId", "lastModified", "ownerId", "updatedAt"]
+    },
+    "PortfolioProject": {
+      "title": "PortfolioProject",
+      "description": "QA portfolio project showcase entry with metrics, assertions, logs, and optional preview media.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderIndex": { "type": "number" },
+        "title": { "type": "string", "maxLength": 300 },
+        "type": { "type": "string", "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 5000 },
+        "metrics": { "type": "array" },
+        "assertions": { "type": "array" },
+        "logs": { "type": "array" },
+        "tags": { "type": "array" },
+        "link": { "type": "string", "maxLength": 1000 },
+        "image": { "type": "string", "maxLength": 600000 },
+        "visibility": { "type": "string", "enum": ["public"], "maxLength": 16 },
+        "updatedAtIso": { "type": "string", "maxLength": 64 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "visibility", "orderIndex", "title", "type", "description", "ownerId", "updatedAt"]
+    },
+    "PortfolioExperience": {
+      "title": "PortfolioExperience",
+      "description": "Work experience entry synced across deployments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "visibility": { "type": "string", "enum": ["public"], "maxLength": 16 },
+        "orderIndex": { "type": "number" },
+        "role": { "type": "string", "maxLength": 300 },
+        "company": { "type": "string", "maxLength": 300 },
+        "period": { "type": "string", "maxLength": 120 },
+        "location": { "type": "string", "maxLength": 200 },
+        "highlights": { "type": "array" },
+        "updatedAtIso": { "type": "string", "maxLength": 64 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "visibility", "orderIndex", "role", "company", "ownerId", "updatedAt"]
+    },
+    "PortfolioBlog": {
+      "title": "PortfolioBlog",
+      "description": "Technical blog article entry synced across deployments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderIndex": { "type": "number" },
+        "title": { "type": "string", "maxLength": 400 },
+        "slug": { "type": "string", "maxLength": 300 },
+        "category": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "content": { "type": "string", "maxLength": 120000 },
+        "coverImage": { "type": "string", "maxLength": 600000 },
+        "publishDate": { "type": "string", "maxLength": 64 },
+        "readingTime": { "type": "string", "maxLength": 64 },
+        "tags": { "type": "array" },
+        "featured": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["Published", "Draft"], "maxLength": 20 },
+        "author": { "type": "object" },
+        "updatedAtIso": { "type": "string", "maxLength": 64 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderIndex", "title", "slug", "status", "ownerId", "updatedAt"]
+    },
+    "ContactMessage": {
+      "title": "ContactMessage",
+      "description": "Private visitor inquiry submitted from the portfolio contact form.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 160 },
+        "email": { "type": "string", "maxLength": 240 },
+        "subject": { "type": "string", "maxLength": 300 },
+        "message": { "type": "string", "maxLength": 5000 },
+        "status": { "type": "string", "enum": ["new", "read", "resolved"], "maxLength": 20 },
+        "createdAtIso": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "email", "subject", "message", "status", "createdAtIso", "createdAt", "updatedAt"]
+    },
+    "BugReport": {
+      "title": "BugReport",
+      "description": "Publicly visible defect ticket logged via the Bug Tracker.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "visibility": { "type": "string", "enum": ["public"], "maxLength": 16 },
+        "title": { "type": "string", "maxLength": 300 },
+        "project": { "type": "string", "maxLength": 200 },
+        "severity": { "type": "string", "enum": ["Critical", "Major", "Minor"], "maxLength": 20 },
+        "description": { "type": "string", "maxLength": 5000 },
+        "stepsToReproduce": { "type": "array" },
+        "expectedResult": { "type": "string", "maxLength": 2000 },
+        "actualResult": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["Open", "Resolved"], "maxLength": 20 },
+        "createdAtIso": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "visibility", "title", "project", "severity", "description", "stepsToReproduce", "expectedResult", "actualResult", "status", "createdAtIso", "createdAt", "updatedAt"]
+    },
+    "VisitorStats": {
+      "title": "VisitorStats",
+      "description": "Aggregated site visitor and pageview metrics shared across deployments.",
+      "type": "object",
+      "properties": {
+        "totalVisitors": { "type": "number" },
+        "totalPageViews": { "type": "number" },
+        "todayDate": { "type": "string", "maxLength": 16 },
+        "todayVisitors": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["totalVisitors", "totalPageViews", "todayDate", "todayVisitors", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/portfolio_meta/{docId}": {
+      "schema": { "$ref": "#/entities/PortfolioMeta" },
+      "description": "Shared portfolio metadata and settings document ('main')."
+    },
+    "/portfolio_projects/{projectId}": {
+      "schema": { "$ref": "#/entities/PortfolioProject" },
+      "description": "Shared portfolio projects synced live between AI Studio and Vercel."
+    },
+    "/portfolio_experiences/{expId}": {
+      "schema": { "$ref": "#/entities/PortfolioExperience" },
+      "description": "Shared work experience items synced live between AI Studio and Vercel."
+    },
+    "/portfolio_blogs/{blogId}": {
+      "schema": { "$ref": "#/entities/PortfolioBlog" },
+      "description": "Shared technical blog posts synced live between AI Studio and Vercel."
+    },
+    "/contact_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ContactMessage" },
+      "description": "Visitor contact inquiries readable and manageable strictly by the portfolio owner."
+    },
+    "/bug_reports/{bugId}": {
+      "schema": { "$ref": "#/entities/BugReport" },
+      "description": "Public bug reports synced between visitors and owner triage."
+    },
+    "/site_analytics/{docId}": {
+      "schema": { "$ref": "#/entities/VisitorStats" },
+      "description": "Shared visitor counter document ('visitors')."
+    }
+  }
+}

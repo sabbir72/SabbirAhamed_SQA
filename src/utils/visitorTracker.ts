@@ -9,6 +9,9 @@
  * -----------------------------------------
  */
 
+import { doc, getDoc, runTransaction, serverTimestamp } from 'firebase/firestore';
+import { firestoreDb } from '../firebase';
+
 export interface VisitorMetrics {
   totalVisitors: number;
   totalPageViews: number;
@@ -62,6 +65,76 @@ function getOrCreateSession(): { sessionId: string; isNewSession: boolean } {
 
 let currentStats: VisitorMetrics = getLocalStats();
 
+async function recordVisitorHitInFirestore(isNewSession: boolean): Promise<VisitorMetrics | null> {
+  try {
+    const ref = doc(firestoreDb, 'site_analytics', 'visitors');
+    const todayDate = new Date().toISOString().split('T')[0];
+
+    const updated = await runTransaction(firestoreDb, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) {
+        const initial = {
+          totalVisitors: 1,
+          totalPageViews: 1,
+          todayDate,
+          todayVisitors: 1,
+          updatedAt: serverTimestamp(),
+        };
+        tx.set(ref, initial);
+        return { totalVisitors: 1, totalPageViews: 1, todayVisitors: 1, isLoading: false };
+      }
+
+      const data = snap.data() as Record<string, unknown>;
+      const prevTotalVisitors = Math.max(0, Number(data.totalVisitors) || 0);
+      const prevTotalViews = Math.max(0, Number(data.totalPageViews) || 0);
+      const prevDate = typeof data.todayDate === 'string' ? data.todayDate : todayDate;
+      const prevTodayVisitors =
+        prevDate === todayDate ? Math.max(0, Number(data.todayVisitors) || 0) : 0;
+
+      const nextTotalVisitors = prevTotalVisitors + (isNewSession ? 1 : 0);
+      const nextTotalViews = prevTotalViews + 1;
+      const nextTodayVisitors = prevTodayVisitors + (isNewSession ? 1 : 0);
+
+      tx.update(ref, {
+        totalVisitors: nextTotalVisitors,
+        totalPageViews: nextTotalViews,
+        todayDate,
+        todayVisitors: nextTodayVisitors,
+        updatedAt: serverTimestamp(),
+      });
+
+      return {
+        totalVisitors: nextTotalVisitors,
+        totalPageViews: nextTotalViews,
+        todayVisitors: nextTodayVisitors,
+        isLoading: false,
+      };
+    });
+
+    return updated;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchVisitorStatsFromFirestore(): Promise<VisitorMetrics | null> {
+  try {
+    const snap = await getDoc(doc(firestoreDb, 'site_analytics', 'visitors'));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    const todayDate = new Date().toISOString().split('T')[0];
+    return {
+      totalVisitors: Math.max(0, Number(data.totalVisitors) || 0),
+      totalPageViews: Math.max(0, Number(data.totalPageViews) || 0),
+      todayVisitors:
+        data.todayDate === todayDate ? Math.max(0, Number(data.todayVisitors) || 0) : 0,
+      isLoading: false,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Register visitor hit and update stats
  */
@@ -69,31 +142,45 @@ export async function trackVisitorHit(): Promise<VisitorMetrics> {
   const visitorId = getOrCreateVisitorId();
   const { sessionId, isNewSession } = getOrCreateSession();
 
-  try {
-    const response = await fetch('/api/visitors/hit', {
+  const [fsStats, apiStats] = await Promise.all([
+    recordVisitorHitInFirestore(isNewSession),
+    fetch('/api/visitors/hit', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ visitorId, sessionId, isNewSession }),
-    });
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .catch(() => null),
+  ]);
 
-    if (response.ok) {
-      const data = await response.json();
-      if (data.success) {
-        currentStats = {
-          totalVisitors: typeof data.totalVisitors === 'number' ? data.totalVisitors : currentStats.totalVisitors,
-          totalPageViews: typeof data.totalPageViews === 'number' ? data.totalPageViews : currentStats.totalPageViews,
-          todayVisitors: typeof data.todayVisitors === 'number' ? data.todayVisitors : currentStats.todayVisitors,
-          isLoading: false,
-        };
-        saveLocalStats(currentStats);
-        emitStatsUpdated();
-        return currentStats;
-      }
-    }
-  } catch (err) {
-    console.warn('[VISITOR TRACKER] Server API hit failed, using fallback store:', err);
+  if (fsStats) {
+    currentStats = fsStats;
+    saveLocalStats(currentStats);
+    emitStatsUpdated();
+    return currentStats;
+  }
+
+  if (apiStats && apiStats.success) {
+    currentStats = {
+      totalVisitors:
+        typeof apiStats.totalVisitors === 'number'
+          ? apiStats.totalVisitors
+          : currentStats.totalVisitors,
+      totalPageViews:
+        typeof apiStats.totalPageViews === 'number'
+          ? apiStats.totalPageViews
+          : currentStats.totalPageViews,
+      todayVisitors:
+        typeof apiStats.todayVisitors === 'number'
+          ? apiStats.todayVisitors
+          : currentStats.todayVisitors,
+      isLoading: false,
+    };
+    saveLocalStats(currentStats);
+    emitStatsUpdated();
+    return currentStats;
   }
 
   // Fallback if backend API endpoint unavailable
@@ -114,15 +201,32 @@ export async function trackVisitorHit(): Promise<VisitorMetrics> {
  * Fetch current visitor metrics
  */
 export async function fetchVisitorStats(): Promise<VisitorMetrics> {
+  const fsStats = await fetchVisitorStatsFromFirestore();
+  if (fsStats) {
+    currentStats = fsStats;
+    saveLocalStats(currentStats);
+    emitStatsUpdated();
+    return currentStats;
+  }
+
   try {
     const response = await fetch('/api/visitors');
     if (response.ok) {
       const data = await response.json();
       if (data.success) {
         currentStats = {
-          totalVisitors: typeof data.totalVisitors === 'number' ? data.totalVisitors : currentStats.totalVisitors,
-          totalPageViews: typeof data.totalPageViews === 'number' ? data.totalPageViews : currentStats.totalPageViews,
-          todayVisitors: typeof data.todayVisitors === 'number' ? data.todayVisitors : currentStats.todayVisitors,
+          totalVisitors:
+            typeof data.totalVisitors === 'number'
+              ? data.totalVisitors
+              : currentStats.totalVisitors,
+          totalPageViews:
+            typeof data.totalPageViews === 'number'
+              ? data.totalPageViews
+              : currentStats.totalPageViews,
+          todayVisitors:
+            typeof data.todayVisitors === 'number'
+              ? data.todayVisitors
+              : currentStats.todayVisitors,
           isLoading: false,
         };
         saveLocalStats(currentStats);

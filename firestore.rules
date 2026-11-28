@@ -1,0 +1,367 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email in ['sabbircse72@gmail.com', 'sabbir.altersense@gmail.com'];
+    }
+
+    function isValidPortfolioMeta(data) {
+      return data.keys().hasAll(['profile', 'themeId', 'lastModified', 'ownerId', 'updatedAt'])
+        && data.keys().hasOnly([
+          'profile',
+          'skills',
+          'references',
+          'careerRoadmap',
+          'blogCategories',
+          'deletedProjectIds',
+          'deletedExperienceIds',
+          'deletedBlogIds',
+          'deletedReferenceIds',
+          'deletedRoadmapIds',
+          'themeId',
+          'vcardConfig',
+          'vcardPrivacy',
+          'vcardTeam',
+          'lastModified',
+          'ownerId',
+          'updatedAt'
+        ])
+        && data.profile is map
+        && (!('skills' in data) || (data.skills is list && data.skills.size() <= 50))
+        && (!('references' in data) || (data.references is list && data.references.size() <= 30))
+        && (!('careerRoadmap' in data) || (data.careerRoadmap is list && data.careerRoadmap.size() <= 50))
+        && (!('blogCategories' in data) || (data.blogCategories is list && data.blogCategories.size() <= 100 && (data.blogCategories.size() == 0 || data.blogCategories[0] is string)))
+        && (!('deletedProjectIds' in data) || (data.deletedProjectIds is list && data.deletedProjectIds.size() <= 500 && (data.deletedProjectIds.size() == 0 || data.deletedProjectIds[0] is string)))
+        && (!('deletedExperienceIds' in data) || (data.deletedExperienceIds is list && data.deletedExperienceIds.size() <= 500 && (data.deletedExperienceIds.size() == 0 || data.deletedExperienceIds[0] is string)))
+        && (!('deletedBlogIds' in data) || (data.deletedBlogIds is list && data.deletedBlogIds.size() <= 500 && (data.deletedBlogIds.size() == 0 || data.deletedBlogIds[0] is string)))
+        && (!('deletedReferenceIds' in data) || (data.deletedReferenceIds is list && data.deletedReferenceIds.size() <= 500 && (data.deletedReferenceIds.size() == 0 || data.deletedReferenceIds[0] is string)))
+        && (!('deletedRoadmapIds' in data) || (data.deletedRoadmapIds is list && data.deletedRoadmapIds.size() <= 500 && (data.deletedRoadmapIds.size() == 0 || data.deletedRoadmapIds[0] is string)))
+        && data.themeId is string && data.themeId.size() >= 1 && data.themeId.size() <= 64
+        && (!('vcardConfig' in data) || data.vcardConfig is map)
+        && (!('vcardPrivacy' in data) || data.vcardPrivacy is map)
+        && (!('vcardTeam' in data) || (data.vcardTeam is list && data.vcardTeam.size() <= 30))
+        && data.lastModified is string && data.lastModified.size() >= 1 && data.lastModified.size() <= 64
+        && isValidId(data.ownerId);
+    }
+
+    function isValidPortfolioProject(data) {
+      return data.keys().hasAll(['id', 'visibility', 'orderIndex', 'title', 'type', 'description', 'ownerId', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'visibility',
+          'orderIndex',
+          'title',
+          'type',
+          'description',
+          'metrics',
+          'assertions',
+          'logs',
+          'tags',
+          'link',
+          'image',
+          'updatedAtIso',
+          'ownerId',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.visibility is string && data.visibility == 'public'
+        && data.orderIndex is number && data.orderIndex >= 0 && data.orderIndex <= 10000
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && data.type is string && data.type.size() >= 1 && data.type.size() <= 100
+        && data.description is string && data.description.size() <= 5000
+        && (!('metrics' in data) || (data.metrics is list && data.metrics.size() <= 30))
+        && (!('assertions' in data) || (data.assertions is list && data.assertions.size() <= 50))
+        && (!('logs' in data) || (data.logs is list && data.logs.size() <= 100))
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 40 && (data.tags.size() == 0 || data.tags[0] is string)))
+        && (!('link' in data) || (data.link is string && data.link.size() <= 1000))
+        && (!('image' in data) || (data.image is string && data.image.size() <= 600000))
+        && (!('updatedAtIso' in data) || (data.updatedAtIso is string && data.updatedAtIso.size() <= 64))
+        && isValidId(data.ownerId);
+    }
+
+    function isValidPortfolioExperience(data) {
+      return data.keys().hasAll(['id', 'visibility', 'orderIndex', 'role', 'company', 'ownerId', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'visibility',
+          'orderIndex',
+          'role',
+          'company',
+          'period',
+          'location',
+          'highlights',
+          'updatedAtIso',
+          'ownerId',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.visibility is string && data.visibility == 'public'
+        && data.orderIndex is number && data.orderIndex >= 0 && data.orderIndex <= 10000
+        && data.role is string && data.role.size() >= 1 && data.role.size() <= 300
+        && data.company is string && data.company.size() >= 1 && data.company.size() <= 300
+        && (!('period' in data) || (data.period is string && data.period.size() <= 120))
+        && (!('location' in data) || (data.location is string && data.location.size() <= 200))
+        && (!('highlights' in data) || (data.highlights is list && data.highlights.size() <= 50 && (data.highlights.size() == 0 || data.highlights[0] is string)))
+        && (!('updatedAtIso' in data) || (data.updatedAtIso is string && data.updatedAtIso.size() <= 64))
+        && isValidId(data.ownerId);
+    }
+
+    function isValidPortfolioBlog(data) {
+      return data.keys().hasAll(['id', 'orderIndex', 'title', 'slug', 'status', 'ownerId', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'orderIndex',
+          'title',
+          'slug',
+          'category',
+          'description',
+          'content',
+          'coverImage',
+          'publishDate',
+          'readingTime',
+          'tags',
+          'featured',
+          'status',
+          'author',
+          'updatedAtIso',
+          'ownerId',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.orderIndex is number && data.orderIndex >= 0 && data.orderIndex <= 10000
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 400
+        && data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 300
+        && (!('category' in data) || (data.category is string && data.category.size() <= 120))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 2000))
+        && (!('content' in data) || (data.content is string && data.content.size() <= 120000))
+        && (!('coverImage' in data) || (data.coverImage is string && data.coverImage.size() <= 600000))
+        && (!('publishDate' in data) || (data.publishDate is string && data.publishDate.size() <= 64))
+        && (!('readingTime' in data) || (data.readingTime is string && data.readingTime.size() <= 64))
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 40 && (data.tags.size() == 0 || data.tags[0] is string)))
+        && (!('featured' in data) || data.featured is bool)
+        && data.status is string && data.status in ['Published', 'Draft']
+        && (!('author' in data) || data.author is map)
+        && (!('updatedAtIso' in data) || (data.updatedAtIso is string && data.updatedAtIso.size() <= 64))
+        && isValidId(data.ownerId);
+    }
+
+    function isValidContactMessage(data) {
+      return data.keys().hasAll(['id', 'name', 'email', 'subject', 'message', 'status', 'createdAtIso', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'email',
+          'subject',
+          'message',
+          'status',
+          'createdAtIso',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 240
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 300
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 5000
+        && data.status is string && data.status in ['new', 'read', 'resolved']
+        && data.createdAtIso is string && data.createdAtIso.size() >= 1 && data.createdAtIso.size() <= 64;
+    }
+
+    function isValidBugReport(data) {
+      return data.keys().hasAll([
+        'id',
+        'visibility',
+        'title',
+        'project',
+        'severity',
+        'description',
+        'stepsToReproduce',
+        'expectedResult',
+        'actualResult',
+        'status',
+        'createdAtIso',
+        'createdAt',
+        'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'id',
+          'visibility',
+          'title',
+          'project',
+          'severity',
+          'description',
+          'stepsToReproduce',
+          'expectedResult',
+          'actualResult',
+          'status',
+          'createdAtIso',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.visibility is string && data.visibility == 'public'
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && data.project is string && data.project.size() >= 1 && data.project.size() <= 200
+        && data.severity is string && data.severity in ['Critical', 'Major', 'Minor']
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 5000
+        && data.stepsToReproduce is list && data.stepsToReproduce.size() <= 25 && (data.stepsToReproduce.size() == 0 || data.stepsToReproduce[0] is string)
+        && data.expectedResult is string && data.expectedResult.size() <= 2000
+        && data.actualResult is string && data.actualResult.size() <= 2000
+        && data.status is string && data.status in ['Open', 'Resolved']
+        && data.createdAtIso is string && data.createdAtIso.size() >= 1 && data.createdAtIso.size() <= 64;
+    }
+
+    function isValidVisitorStats(data) {
+      return data.keys().hasAll(['totalVisitors', 'totalPageViews', 'todayDate', 'todayVisitors', 'updatedAt'])
+        && data.keys().hasOnly(['totalVisitors', 'totalPageViews', 'todayDate', 'todayVisitors', 'updatedAt'])
+        && data.totalVisitors is int && data.totalVisitors >= 0 && data.totalVisitors <= 100000000
+        && data.totalPageViews is int && data.totalPageViews >= 0 && data.totalPageViews <= 1000000000
+        && data.todayDate is string && data.todayDate.size() >= 8 && data.todayDate.size() <= 16
+        && data.todayVisitors is int && data.todayVisitors >= 0 && data.todayVisitors <= 10000000;
+    }
+
+    match /portfolio_meta/{docId} {
+      allow get: if docId == 'main';
+      allow create, update: if isVerifiedOwner()
+        && docId == 'main'
+        && isValidPortfolioMeta(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerifiedOwner() && docId == 'main';
+    }
+
+    match /portfolio_projects/{projectId} {
+      allow get: if isValidId(projectId) && (existing().visibility == 'public' || isVerifiedOwner());
+      allow list: if resource.data.visibility == 'public' || isVerifiedOwner();
+      allow create, update: if isVerifiedOwner()
+        && isValidId(projectId)
+        && isValidPortfolioProject(incoming())
+        && incoming().id == projectId
+        && incoming().visibility == 'public'
+        && incoming().ownerId == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerifiedOwner() && isValidId(projectId);
+    }
+
+    match /portfolio_experiences/{expId} {
+      allow get: if isValidId(expId) && (existing().visibility == 'public' || isVerifiedOwner());
+      allow list: if resource.data.visibility == 'public' || isVerifiedOwner();
+      allow create, update: if isVerifiedOwner()
+        && isValidId(expId)
+        && isValidPortfolioExperience(incoming())
+        && incoming().id == expId
+        && incoming().visibility == 'public'
+        && incoming().ownerId == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerifiedOwner() && isValidId(expId);
+    }
+
+    match /portfolio_blogs/{blogId} {
+      allow get: if isValidId(blogId) && (existing().status == 'Published' || isVerifiedOwner());
+      allow list: if resource.data.status == 'Published' || isVerifiedOwner();
+      allow create, update: if isVerifiedOwner()
+        && isValidId(blogId)
+        && isValidPortfolioBlog(incoming())
+        && incoming().id == blogId
+        && incoming().ownerId == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerifiedOwner() && isValidId(blogId);
+    }
+
+    match /contact_messages/{messageId} {
+      allow get: if isVerifiedOwner() && isValidId(messageId);
+      allow list: if isVerifiedOwner();
+      allow create: if isValidId(messageId)
+        && isValidContactMessage(incoming())
+        && incoming().id == messageId
+        && incoming().status == 'new'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner()
+        && isValidId(messageId)
+        && isValidContactMessage(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isVerifiedOwner() && isValidId(messageId);
+    }
+
+    match /bug_reports/{bugId} {
+      allow get: if isValidId(bugId) && existing().visibility == 'public';
+      allow list: if resource.data.visibility == 'public';
+      allow create: if isValidId(bugId)
+        && isValidBugReport(incoming())
+        && incoming().id == bugId
+        && incoming().visibility == 'public'
+        && incoming().status == 'Open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner()
+        && isValidId(bugId)
+        && isValidBugReport(incoming())
+        && incoming().id == existing().id
+        && incoming().visibility == existing().visibility
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isVerifiedOwner() && isValidId(bugId);
+    }
+
+    match /site_analytics/{docId} {
+      allow get: if docId == 'visitors';
+      allow create: if docId == 'visitors'
+        && isValidVisitorStats(incoming())
+        && incoming().totalVisitors <= 1
+        && incoming().totalPageViews <= 1
+        && incoming().todayVisitors <= 1
+        && incoming().updatedAt == request.time;
+      allow update: if docId == 'visitors'
+        && isValidVisitorStats(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          isVerifiedOwner() ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalVisitors',
+              'totalPageViews',
+              'todayDate',
+              'todayVisitors',
+              'updatedAt'
+            ])
+            && incoming().totalPageViews >= existing().totalPageViews
+            && incoming().totalPageViews <= existing().totalPageViews + 1
+            && incoming().totalVisitors >= existing().totalVisitors
+            && incoming().totalVisitors <= existing().totalVisitors + 1
+          )
+        );
+    }
+
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+  }
+}

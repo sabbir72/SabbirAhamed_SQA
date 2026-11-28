@@ -12,14 +12,28 @@
 
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import {
+  collection,
+  doc,
+  getDocs,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  where,
+  writeBatch,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import {
   auth,
   browserPopupRedirectResolver,
   createOwnerGoogleProvider,
+  firestoreDb,
   getOwnerIdToken,
   getOwnerTokenExpiryMs,
+  handleFirestoreError,
   hasFreshOwnerAuthToken,
   isTokenServiceDisabledError,
   isVerifiedFirebaseOwner,
+  OperationType,
   PRIMARY_OWNER_EMAIL,
   purgeExpiredRuntimeAuthSession,
   TOKEN_SAFETY_BUFFER_MS,
@@ -132,6 +146,28 @@ let currentStatus: CloudSyncStatus = {
 let latestSnapshot: CloudPortfolioSnapshotPayload | null = null;
 let lastServerPullTimestamp = 0;
 let activePullPromise: Promise<void> | null = null;
+
+interface FirestoreLiveState {
+  metaExists: boolean;
+  meta: CloudPortfolioSnapshotPayload['meta'] | null;
+  projects: Project[] | null;
+  experiences: Experience[] | null;
+  blogs: BlogPost[] | null;
+}
+
+const firestoreLiveState: FirestoreLiveState = {
+  metaExists: false,
+  meta: null,
+  projects: null,
+  experiences: null,
+  blogs: null,
+};
+
+let unsubMeta: Unsubscribe | null = null;
+let unsubProjects: Unsubscribe | null = null;
+let unsubExperiences: Unsubscribe | null = null;
+let unsubBlogs: Unsubscribe | null = null;
+let lastFirestoreOwnerMode: boolean | null = null;
 
 function emitStatus(partial: Partial<CloudSyncStatus>): void {
   const nextFirebase =
@@ -308,12 +344,223 @@ function buildCleanSnapshot(
   };
 }
 
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function toSafeDocId(raw: unknown, fallbackPrefix: string, index: number): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128);
+  return cleaned || `${fallbackPrefix}_${index}`;
+}
+
+async function persistSnapshotToFirestore(snapshot: CloudPortfolioSnapshotPayload): Promise<boolean> {
+  const ownerUser = auth.currentUser;
+  if (!ownerUser || !isVerifiedFirebaseOwner(ownerUser)) {
+    return false;
+  }
+
+  const ownerId = toSafeDocId(ownerUser.uid, 'owner', 0);
+  const meta = snapshot.meta || {};
+  const projects = Array.isArray(snapshot.projects) ? snapshot.projects : [];
+  const experiences = Array.isArray(snapshot.experiences) ? snapshot.experiences : [];
+  const blogs = Array.isArray(snapshot.blogs) ? snapshot.blogs : [];
+
+  const metaDocPayload = stripUndefinedDeep({
+    profile: (meta.profile && typeof meta.profile === 'object' ? meta.profile : {}) as Record<
+      string,
+      unknown
+    >,
+    skills: Array.isArray(meta.skills) ? meta.skills.slice(0, 50) : [],
+    references: Array.isArray(meta.references) ? meta.references.slice(0, 30) : [],
+    careerRoadmap: Array.isArray(meta.careerRoadmap) ? meta.careerRoadmap.slice(0, 50) : [],
+    blogCategories: sanitizeStringArray(meta.blogCategories, 100, 120),
+    deletedProjectIds: sanitizeStringArray(meta.deletedProjectIds, 500, 128),
+    deletedExperienceIds: sanitizeStringArray(meta.deletedExperienceIds, 500, 128),
+    deletedBlogIds: sanitizeStringArray(meta.deletedBlogIds, 500, 128),
+    deletedReferenceIds: sanitizeStringArray(meta.deletedReferenceIds, 500, 128),
+    deletedRoadmapIds: sanitizeStringArray(meta.deletedRoadmapIds, 500, 128),
+    themeId: safeNonEmptyStr(meta.themeId, 64, 'cyber-cyan'),
+    vcardConfig: (meta.vcardConfig && typeof meta.vcardConfig === 'object'
+      ? meta.vcardConfig
+      : {}) as Record<string, unknown>,
+    vcardPrivacy: (meta.vcardPrivacy && typeof meta.vcardPrivacy === 'object'
+      ? meta.vcardPrivacy
+      : {}) as Record<string, unknown>,
+    vcardTeam: Array.isArray(meta.vcardTeam) ? meta.vcardTeam.slice(0, 30) : [],
+    lastModified: safeNonEmptyStr(meta.lastModified, 64, new Date().toISOString()),
+    ownerId,
+    updatedAt: serverTimestamp(),
+  });
+
+  type BatchOp =
+    | { type: 'set'; ref: ReturnType<typeof doc>; data: Record<string, unknown> }
+    | { type: 'delete'; ref: ReturnType<typeof doc> };
+
+  const ops: BatchOp[] = [
+    {
+      type: 'set',
+      ref: doc(firestoreDb, 'portfolio_meta', 'main'),
+      data: metaDocPayload,
+    },
+  ];
+
+  let existingProjectSnap;
+  let existingExpSnap;
+  let existingBlogSnap;
+  try {
+    [existingProjectSnap, existingExpSnap, existingBlogSnap] = await Promise.all([
+      getDocs(collection(firestoreDb, 'portfolio_projects')),
+      getDocs(collection(firestoreDb, 'portfolio_experiences')),
+      getDocs(collection(firestoreDb, 'portfolio_blogs')),
+    ]);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'portfolio_projects');
+  }
+
+  const activeProjectIds = new Set<string>();
+  projects.forEach((p, idx) => {
+    const id = toSafeDocId(p.id, 'proj', idx);
+    activeProjectIds.add(id);
+    ops.push({
+      type: 'set',
+      ref: doc(firestoreDb, 'portfolio_projects', id),
+      data: stripUndefinedDeep({
+        id,
+        visibility: 'public',
+        orderIndex: idx,
+        title: safeNonEmptyStr(p.title, 300, 'Untitled Project'),
+        type: safeNonEmptyStr(p.type, 100, 'Automation'),
+        description: safeStr(p.description, 5000, ''),
+        metrics: Array.isArray(p.metrics) ? p.metrics.slice(0, 30) : [],
+        assertions: Array.isArray(p.assertions) ? p.assertions.slice(0, 50) : [],
+        logs: Array.isArray(p.logs) ? p.logs.slice(0, 100) : [],
+        tags: sanitizeStringArray(p.tags, 40, 80),
+        link: safeStr(p.link, 1000, ''),
+        image: safeStr(p.image, 600000, ''),
+        updatedAtIso: safeStr(p.updatedAt, 64, ''),
+        ownerId,
+        updatedAt: serverTimestamp(),
+      }),
+    });
+  });
+
+  existingProjectSnap.forEach((docSnap) => {
+    if (!activeProjectIds.has(docSnap.id)) {
+      ops.push({ type: 'delete', ref: docSnap.ref });
+    }
+  });
+
+  const activeExpIds = new Set<string>();
+  experiences.forEach((e, idx) => {
+    const id = toSafeDocId(e.id, 'exp', idx);
+    activeExpIds.add(id);
+    ops.push({
+      type: 'set',
+      ref: doc(firestoreDb, 'portfolio_experiences', id),
+      data: stripUndefinedDeep({
+        id,
+        visibility: 'public',
+        orderIndex: idx,
+        role: safeNonEmptyStr(e.role, 300, 'QA Engineer'),
+        company: safeNonEmptyStr(e.company, 300, 'Company'),
+        period: safeStr(e.period, 120, ''),
+        location: safeStr(e.location, 200, ''),
+        highlights: sanitizeStringArray(e.highlights, 50, 1000),
+        updatedAtIso: safeStr(e.updatedAt, 64, ''),
+        ownerId,
+        updatedAt: serverTimestamp(),
+      }),
+    });
+  });
+
+  existingExpSnap.forEach((docSnap) => {
+    if (!activeExpIds.has(docSnap.id)) {
+      ops.push({ type: 'delete', ref: docSnap.ref });
+    }
+  });
+
+  const activeBlogIds = new Set<string>();
+  blogs.forEach((b, idx) => {
+    const id = toSafeDocId(b.id, 'blog', idx);
+    activeBlogIds.add(id);
+    ops.push({
+      type: 'set',
+      ref: doc(firestoreDb, 'portfolio_blogs', id),
+      data: stripUndefinedDeep({
+        id,
+        orderIndex: idx,
+        title: safeNonEmptyStr(b.title, 400, 'Untitled Post'),
+        slug: safeNonEmptyStr(b.slug, 300, id),
+        category: safeNonEmptyStr(b.category, 120, 'Software Testing'),
+        description: safeStr(b.description, 2000, ''),
+        content: safeStr(b.content, 120000, ''),
+        coverImage: safeStr(b.coverImage, 600000, ''),
+        publishDate: safeStr(b.publishDate, 64, ''),
+        readingTime: safeStr(b.readingTime, 64, '5 min read'),
+        tags: sanitizeStringArray(b.tags, 40, 80),
+        featured: Boolean(b.featured),
+        status: b.status === 'Draft' ? 'Draft' : 'Published',
+        author: (b.author && typeof b.author === 'object' ? b.author : {}) as Record<
+          string,
+          unknown
+        >,
+        updatedAtIso: safeStr(b.updatedAt, 64, ''),
+        ownerId,
+        updatedAt: serverTimestamp(),
+      }),
+    });
+  });
+
+  existingBlogSnap.forEach((docSnap) => {
+    if (!activeBlogIds.has(docSnap.id)) {
+      ops.push({ type: 'delete', ref: docSnap.ref });
+    }
+  });
+
+  try {
+    for (let i = 0; i < ops.length; i += 400) {
+      const chunk = ops.slice(i, i + 400);
+      const batch = writeBatch(firestoreDb);
+      for (const op of chunk) {
+        if (op.type === 'set') {
+          batch.set(op.ref, op.data);
+        } else {
+          batch.delete(op.ref);
+        }
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'portfolio_meta/main');
+  }
+
+  return true;
+}
+
 async function persistSnapshotToServer(snapshot: CloudPortfolioSnapshotPayload): Promise<boolean> {
   if (typeof window === 'undefined' || isApplyingSnapshot) return false;
   if (!canFirebaseOwnerWrite()) return false;
 
   const initialHeaders = await getOwnerRequestHeaders(false);
-  if (!initialHeaders) return false;
+  const canWriteFirestore = isVerifiedFirebaseOwner(auth.currentUser);
+  if (!initialHeaders && !canWriteFirestore) return false;
 
   const sendSaveRequest = async (authHeaders: Record<string, string>) => {
     return fetch('/api/portfolio/snapshot', {
@@ -327,39 +574,64 @@ async function persistSnapshotToServer(snapshot: CloudPortfolioSnapshotPayload):
   };
 
   return enqueueSnapshotWrite(async () => {
-    let res = await sendSaveRequest(initialHeaders);
+    let firestoreSaved = false;
+    if (canWriteFirestore) {
+      firestoreSaved = await persistSnapshotToFirestore(snapshot);
+    }
 
-    if (res.status === 401) {
-      const refreshedHeaders = await getOwnerRequestHeaders(true);
-      if (refreshedHeaders && refreshedHeaders.Authorization) {
-        res = await sendSaveRequest(refreshedHeaders);
+    let serverSaved = false;
+    let serverErrorMsg: string | null = null;
+    let serverStatus = 0;
+
+    if (initialHeaders) {
+      try {
+        let res = await sendSaveRequest(initialHeaders);
+
+        if (res.status === 401) {
+          const refreshedHeaders = await getOwnerRequestHeaders(true);
+          if (refreshedHeaders && refreshedHeaders.Authorization) {
+            res = await sendSaveRequest(refreshedHeaders);
+          }
+        }
+
+        serverStatus = res.status;
+        let json: { success?: boolean; error?: string } = {};
+        try {
+          const text = await res.text();
+          if (text) {
+            json = JSON.parse(text) as { success?: boolean; error?: string };
+          }
+        } catch {
+          json = {};
+        }
+
+        if (res.ok && json.success) {
+          serverSaved = true;
+        } else if (res.status !== 503) {
+          if (res.status === 401) {
+            serverErrorMsg =
+              json.error ||
+              'সেশনের মেয়াদ শেষ হয়েছে (401)। Lock বাটন থেকে আবার Admin Password দিয়ে আনলক করুন।';
+          } else if (res.status === 404 && !firestoreSaved) {
+            serverErrorMsg =
+              json.error ||
+              'সার্ভার এন্ডপয়েন্ট (/api/portfolio/snapshot) পাওয়া যায়নি (404)। সার্ভার রিফ্রেশ করে আবার চেষ্টা করুন।';
+          } else if (!firestoreSaved) {
+            serverErrorMsg = json.error || `Save failed (${res.status}).`;
+          }
+        } else if (!firestoreSaved) {
+          serverErrorMsg =
+            'Vercel-এ সরাসরি অটো-সিঙ্ক চালু করতে একবার Google (sabbircse72@gmail.com) কানেক্ট করুন।';
+        }
+      } catch (err) {
+        if (!firestoreSaved) {
+          serverErrorMsg = err instanceof Error ? err.message : 'Save failed.';
+        }
       }
     }
 
-    let json: { success?: boolean; error?: string } = {};
-    try {
-      const text = await res.text();
-      if (text) {
-        json = JSON.parse(text) as { success?: boolean; error?: string };
-      }
-    } catch {
-      json = {};
-    }
-
-    if (!res.ok || !json.success) {
-      if (res.status === 401) {
-        throw new Error(
-          json.error ||
-            'সেশনের মেয়াদ শেষ হয়েছে (401)। Lock বাটন থেকে আবার Admin Password দিয়ে আনলক করুন।'
-        );
-      }
-      if (res.status === 404) {
-        throw new Error(
-          json.error ||
-            'সার্ভার এন্ডপয়েন্ট (/api/portfolio/snapshot) পাওয়া যায়নি (404)। সার্ভার রিফ্রেশ করে আবার চেষ্টা করুন।'
-        );
-      }
-      throw new Error(json.error || `Save failed (${res.status}).`);
+    if (!firestoreSaved && !serverSaved) {
+      throw new Error(serverErrorMsg || `Save failed (${serverStatus || 'network'}).`);
     }
 
     latestSnapshot = snapshot;
@@ -386,6 +658,225 @@ function notifyBridgeSnapshot(): void {
   }
 }
 
+function applyFirestoreLiveStateIfReady(): void {
+  if (!firestoreLiveState.metaExists || !firestoreLiveState.meta) return;
+
+  const nextSnapshot: CloudPortfolioSnapshotPayload = {
+    meta: firestoreLiveState.meta,
+    projects:
+      firestoreLiveState.projects ??
+      latestSnapshot?.projects ??
+      bridge?.getPortfolioData().projects ??
+      [],
+    experiences:
+      firestoreLiveState.experiences ??
+      latestSnapshot?.experiences ??
+      bridge?.getPortfolioData().experiences ??
+      [],
+    blogs:
+      firestoreLiveState.blogs ??
+      latestSnapshot?.blogs ??
+      bridge?.getBlogs() ??
+      [],
+  };
+
+  const incomingLm = String(nextSnapshot.meta?.lastModified || '');
+  const currentLm = String(latestSnapshot?.meta?.lastModified || '');
+  if (currentLm && incomingLm && currentLm > incomingLm) {
+    return;
+  }
+
+  latestSnapshot = nextSnapshot;
+  emitStatus({
+    cloudProjectsCount: Array.isArray(nextSnapshot.projects) ? nextSnapshot.projects.length : 0,
+    cloudBlogsCount: Array.isArray(nextSnapshot.blogs) ? nextSnapshot.blogs.length : 0,
+  });
+  notifyBridgeSnapshot();
+}
+
+function attachFirestoreRealtimeListeners(ownerMode: boolean): void {
+  if (typeof window === 'undefined') return;
+  if (lastFirestoreOwnerMode === ownerMode && unsubMeta) return;
+
+  lastFirestoreOwnerMode = ownerMode;
+
+  unsubMeta?.();
+  unsubProjects?.();
+  unsubExperiences?.();
+  unsubBlogs?.();
+
+  unsubMeta = onSnapshot(
+    doc(firestoreDb, 'portfolio_meta', 'main'),
+    (docSnap) => {
+      if (!docSnap.exists()) {
+        firestoreLiveState.metaExists = false;
+        firestoreLiveState.meta = null;
+        return;
+      }
+      const raw = docSnap.data() as Record<string, unknown>;
+      firestoreLiveState.metaExists = true;
+      firestoreLiveState.meta = {
+        profile: raw.profile as ProfileData | undefined,
+        skills: raw.skills as Skill[] | undefined,
+        references: raw.references as Reference[] | undefined,
+        careerRoadmap: raw.careerRoadmap as CareerRoadmapItem[] | undefined,
+        blogCategories: Array.isArray(raw.blogCategories)
+          ? (raw.blogCategories as string[])
+          : undefined,
+        deletedProjectIds: Array.isArray(raw.deletedProjectIds)
+          ? (raw.deletedProjectIds as string[])
+          : undefined,
+        deletedExperienceIds: Array.isArray(raw.deletedExperienceIds)
+          ? (raw.deletedExperienceIds as string[])
+          : undefined,
+        deletedBlogIds: Array.isArray(raw.deletedBlogIds)
+          ? (raw.deletedBlogIds as string[])
+          : undefined,
+        deletedReferenceIds: Array.isArray(raw.deletedReferenceIds)
+          ? (raw.deletedReferenceIds as string[])
+          : undefined,
+        deletedRoadmapIds: Array.isArray(raw.deletedRoadmapIds)
+          ? (raw.deletedRoadmapIds as string[])
+          : undefined,
+        themeId: typeof raw.themeId === 'string' ? raw.themeId : undefined,
+        vcardConfig: raw.vcardConfig as Partial<VisitingCardConfig> | undefined,
+        vcardPrivacy: raw.vcardPrivacy as Partial<PrivacySettings> | undefined,
+        vcardTeam: Array.isArray(raw.vcardTeam)
+          ? (raw.vcardTeam as TeamMemberCard[])
+          : undefined,
+        lastModified: typeof raw.lastModified === 'string' ? raw.lastModified : undefined,
+      };
+      applyFirestoreLiveStateIfReady();
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.GET, 'portfolio_meta/main');
+      } catch {
+        // Logged via structured FirestoreErrorInfo
+      }
+    }
+  );
+
+  const projectsRef = ownerMode
+    ? collection(firestoreDb, 'portfolio_projects')
+    : query(collection(firestoreDb, 'portfolio_projects'), where('visibility', '==', 'public'));
+
+  unsubProjects = onSnapshot(
+    projectsRef,
+    (snap) => {
+      const items: Project[] = snap.docs
+        .map((d): Record<string, unknown> => ({ ...(d.data() as Record<string, unknown>), id: d.id }))
+        .sort((a, b) => Number(a.orderIndex ?? 0) - Number(b.orderIndex ?? 0))
+        .map((d) => {
+          const rawType = String(d.type || 'Automation');
+          const projectType: Project['type'] =
+            rawType === 'API' || rawType === 'Performance' || rawType === 'Manual'
+              ? rawType
+              : 'Automation';
+          return {
+            id: String(d.id),
+            title: String(d.title || ''),
+            type: projectType,
+            description: String(d.description || ''),
+            metrics: Array.isArray(d.metrics) ? (d.metrics as Project['metrics']) : [],
+            assertions: Array.isArray(d.assertions) ? (d.assertions as Project['assertions']) : [],
+            logs: Array.isArray(d.logs) ? (d.logs as Project['logs']) : [],
+            tags: Array.isArray(d.tags) ? (d.tags as string[]) : [],
+            link: typeof d.link === 'string' ? d.link : '',
+            image: typeof d.image === 'string' ? d.image : '',
+            updatedAt: typeof d.updatedAtIso === 'string' ? d.updatedAtIso : undefined,
+          };
+        });
+      firestoreLiveState.projects = items;
+      applyFirestoreLiveStateIfReady();
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'portfolio_projects');
+      } catch {
+        // Logged via structured FirestoreErrorInfo
+      }
+    }
+  );
+
+  const experiencesRef = ownerMode
+    ? collection(firestoreDb, 'portfolio_experiences')
+    : query(collection(firestoreDb, 'portfolio_experiences'), where('visibility', '==', 'public'));
+
+  unsubExperiences = onSnapshot(
+    experiencesRef,
+    (snap) => {
+      const items: Experience[] = snap.docs
+        .map((d): Record<string, unknown> => ({ ...(d.data() as Record<string, unknown>), id: d.id }))
+        .sort((a, b) => Number(a.orderIndex ?? 0) - Number(b.orderIndex ?? 0))
+        .map((d) => ({
+          id: String(d.id),
+          role: String(d.role || ''),
+          company: String(d.company || ''),
+          period: String(d.period || ''),
+          location: String(d.location || ''),
+          highlights: Array.isArray(d.highlights) ? (d.highlights as string[]) : [],
+          updatedAt: typeof d.updatedAtIso === 'string' ? d.updatedAtIso : undefined,
+        }));
+      firestoreLiveState.experiences = items;
+      applyFirestoreLiveStateIfReady();
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'portfolio_experiences');
+      } catch {
+        // Logged via structured FirestoreErrorInfo
+      }
+    }
+  );
+
+  const blogsRef = ownerMode
+    ? collection(firestoreDb, 'portfolio_blogs')
+    : query(collection(firestoreDb, 'portfolio_blogs'), where('status', '==', 'Published'));
+
+  unsubBlogs = onSnapshot(
+    blogsRef,
+    (snap) => {
+      const items: BlogPost[] = snap.docs
+        .map((d): Record<string, unknown> => ({ ...(d.data() as Record<string, unknown>), id: d.id }))
+        .sort((a, b) => Number(a.orderIndex ?? 0) - Number(b.orderIndex ?? 0))
+        .map((d) => ({
+          id: String(d.id),
+          title: String(d.title || ''),
+          slug: String(d.slug || d.id),
+          category: String(d.category || 'Software Testing'),
+          description: String(d.description || ''),
+          content: String(d.content || ''),
+          coverImage: typeof d.coverImage === 'string' ? d.coverImage : undefined,
+          publishDate: String(d.publishDate || ''),
+          readingTime: String(d.readingTime || '5 min read'),
+          tags: Array.isArray(d.tags) ? (d.tags as string[]) : [],
+          featured: Boolean(d.featured),
+          status: (d.status === 'Draft' ? 'Draft' : 'Published') as 'Published' | 'Draft',
+          author:
+            d.author && typeof d.author === 'object'
+              ? (d.author as BlogPost['author'])
+              : {
+                  name: 'Sabbir Ahamed',
+                  role: 'SQA Engineer',
+                  avatar: '/sabbir_avatar.jpeg',
+                  bio: 'Software Quality Assurance Engineer',
+                },
+          updatedAt: typeof d.updatedAtIso === 'string' ? d.updatedAtIso : undefined,
+        }));
+      firestoreLiveState.blogs = items;
+      applyFirestoreLiveStateIfReady();
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'portfolio_blogs');
+      } catch {
+        // Logged via structured FirestoreErrorInfo
+      }
+    }
+  );
+}
+
 async function pullServerSnapshotOnce(): Promise<void> {
   if (activePullPromise) {
     return activePullPromise;
@@ -403,12 +894,16 @@ async function pullServerSnapshotOnce(): Promise<void> {
       };
 
       if (json.success && json.data && typeof json.data === 'object') {
-        latestSnapshot = json.data;
-        emitStatus({
-          cloudProjectsCount: Array.isArray(json.data.projects) ? json.data.projects.length : 0,
-          cloudBlogsCount: Array.isArray(json.data.blogs) ? json.data.blogs.length : 0,
-        });
-        notifyBridgeSnapshot();
+        const serverLm = String(json.data.meta?.lastModified || '');
+        const currentLm = String(latestSnapshot?.meta?.lastModified || '');
+        if (!currentLm || !serverLm || serverLm >= currentLm) {
+          latestSnapshot = json.data;
+          emitStatus({
+            cloudProjectsCount: Array.isArray(json.data.projects) ? json.data.projects.length : 0,
+            cloudBlogsCount: Array.isArray(json.data.blogs) ? json.data.blogs.length : 0,
+          });
+          notifyBridgeSnapshot();
+        }
       }
     } catch (err) {
       console.warn('Portfolio snapshot pull warning:', err);
@@ -738,6 +1233,7 @@ export function initializeCloudRealtimeSync(callbacks: CloudBridgeCallbacks): vo
   syncInitialized = true;
 
   void pullServerSnapshotOnce();
+  attachFirestoreRealtimeListeners(isVerifiedFirebaseOwner(auth.currentUser));
 
   const initialAdminActive = isAdminAuthenticated() && hasSignedAdminToken();
   if (initialAdminActive) {
@@ -773,6 +1269,7 @@ export function initializeCloudRealtimeSync(callbacks: CloudBridgeCallbacks): vo
     const adminActive = isAdminAuthenticated() && hasSignedAdminToken();
     const fbConnected =
       isVerifiedFirebaseOwner(auth.currentUser) && hasFreshOwnerAuthToken(auth.currentUser);
+    attachFirestoreRealtimeListeners(fbConnected);
     emitStatus({
       firebaseConnected: fbConnected,
       isOwnerConnected: adminActive || fbConnected,
@@ -792,6 +1289,7 @@ export function initializeCloudRealtimeSync(callbacks: CloudBridgeCallbacks): vo
 
     if (user && !hasFreshOwnerAuthToken(user)) {
       void purgeExpiredRuntimeAuthSession();
+      attachFirestoreRealtimeListeners(false);
       const adminActive = isAdminAuthenticated() && hasSignedAdminToken();
       emitStatus({
         firebaseConnected: false,
@@ -803,6 +1301,7 @@ export function initializeCloudRealtimeSync(callbacks: CloudBridgeCallbacks): vo
 
     const fbConnected = isVerifiedFirebaseOwner(user) && hasFreshOwnerAuthToken(user);
     const adminActive = isAdminAuthenticated() && hasSignedAdminToken();
+    attachFirestoreRealtimeListeners(fbConnected);
     emitStatus({
       firebaseConnected: fbConnected,
       isOwnerConnected: fbConnected || adminActive,
@@ -816,6 +1315,7 @@ export function initializeCloudRealtimeSync(callbacks: CloudBridgeCallbacks): vo
       );
       tokenExpiryTimerId = window.setTimeout(() => {
         void purgeExpiredRuntimeAuthSession().then(() => {
+          attachFirestoreRealtimeListeners(false);
           const stillAdmin = isAdminAuthenticated() && hasSignedAdminToken();
           emitStatus({
             firebaseConnected: false,
